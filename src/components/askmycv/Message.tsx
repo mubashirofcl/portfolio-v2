@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import Image from "next/image";
 import { Check, ChevronDown, Copy, FileText } from "lucide-react";
 import type { CvSource } from "./api";
 import CobaltSprite from "@/components/CobaltSprite";
