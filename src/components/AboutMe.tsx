@@ -2,42 +2,57 @@
 
 import React from "react";
 import { motion } from "framer-motion";
-import { MapPin, GraduationCap, Code2, Briefcase, Building2, Globe } from "lucide-react";
+import { MapPin, GraduationCap, Code2, Briefcase, Building2, Globe, type LucideIcon } from "lucide-react";
 import LinkPreview from "./LinkPreview";
+import TurntableCarousel from "./TurntableCarousel";
+
+/** Info card design size in carousel stage px (the ring scales it to the frame). */
+const CARD = { w: 190, h: 250 };
+
+interface InfoItem {
+  label: string;
+  value: string;
+  icon: LucideIcon;
+}
+
+const infoCards: InfoItem[] = [
+  { label: "Location", value: "Wayanad, Kerala (Relocation Open)", icon: MapPin },
+  { label: "Current Role", value: "MERN & AI Mentor at HACA", icon: Briefcase },
+  { label: "Degree", value: "BCA — University of Calicut", icon: GraduationCap },
+  { label: "Studio", value: "Orvyn Labs (Founder)", icon: Building2 },
+  { label: "Live Platforms", value: "BIG4 & Azura Resorts", icon: Globe },
+  { label: "Core Focus", value: "Full Stack MERN & AI Systems", icon: Code2 },
+];
+
+/** One info card, laid out at CARD size in the portfolio card style. */
+function InfoCard({ label, value, icon: Icon, index, total }: InfoItem & { index: number; total: number }) {
+  return (
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-gradient-to-b from-[#171717] to-[#0c0c0c] p-5">
+      {/* Indigo bloom, hairline border and top edge */}
+      <div className="pointer-events-none absolute -bottom-16 -right-16 h-40 w-40 rounded-full bg-accent-highlight/20 blur-3xl" />
+      <div className="pointer-events-none absolute inset-0 rounded-[18px] border border-white/[0.07]" />
+      <div className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-accent-highlight/70 to-transparent" />
+
+      <div className="relative flex items-center justify-between">
+        <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-accent-highlight/30 bg-accent-highlight/10 text-accent-highlight">
+          <Icon size={18} strokeWidth={1.75} />
+        </span>
+        <span className="font-display text-sm tracking-[0.2em] text-[#4a4a4a]">
+          {String(index + 1).padStart(2, "0")}
+          <span className="text-[#2e2e2e]">/{String(total).padStart(2, "0")}</span>
+        </span>
+      </div>
+
+      <div className="relative mt-auto">
+        <span className="block text-[10px] font-bold uppercase tracking-[0.22em] text-accent-highlight">{label}</span>
+        <div className="my-3 h-px w-10 bg-gradient-to-r from-accent-highlight/80 to-transparent" />
+        <p className="text-[17px] font-semibold leading-snug tracking-wide text-[#f0f0f0]">{value}</p>
+      </div>
+    </div>
+  );
+}
 
 export default function AboutMe() {
-  const infoCards = [
-    { 
-      label: "Location", 
-      value: "Wayanad, Kerala (Relocation Open)", 
-      icon: <MapPin className="w-4 h-4 text-accent-highlight" /> 
-    },
-    { 
-      label: "Current Role", 
-      value: "MERN & AI Mentor at HACA", 
-      icon: <Briefcase className="w-4 h-4 text-accent-highlight" /> 
-    },
-    { 
-      label: "Degree", 
-      value: "BCA — University of Calicut", 
-      icon: <GraduationCap className="w-4 h-4 text-accent-highlight" /> 
-    },
-    { 
-      label: "Studio", 
-      value: "Orvyn Labs (Founder)", 
-      icon: <Building2 className="w-4 h-4 text-accent-highlight" /> 
-    },
-    { 
-      label: "Live Platforms", 
-      value: "BIG4 & Azura Resorts", 
-      icon: <Globe className="w-4 h-4 text-accent-highlight" /> 
-    },
-    { 
-      label: "Core Focus", 
-      value: "Full Stack MERN & AI Systems", 
-      icon: <Code2 className="w-4 h-4 text-accent-highlight" /> 
-    },
-  ];
 
   const socialLinks = [
     { name: "GitHub", url: "https://github.com/mubashirofcl", handle: "github.com/mubashirofcl" },
@@ -122,30 +137,31 @@ export default function AboutMe() {
             </div>
           </motion.div>
 
-          {/* RIGHT SIDE: Mini Info Cards 2x3 Grid (5 cols) */}
+          {/* RIGHT SIDE: Info cards on a turntable carousel (5 cols) */}
           <motion.div
             initial={{ opacity: 0, y: 30 }}
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true, amount: 0.2 }}
             transition={{ duration: 0.7, delay: 0.2, ease: "easeOut" }}
-            className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 gap-4 w-full"
+            className="lg:col-span-5 w-full"
           >
-            {infoCards.map((card, idx) => (
-              <div
-                key={idx}
-                className="bg-[#111111] border border-[#1f1f1f] rounded-2xl p-6 flex flex-col justify-center min-h-[90px] group transition-all duration-300 hover:border-[#e8e8e8]/20 hover:bg-[#141414]"
-              >
-                <div className="flex items-center gap-2 mb-1.5 select-none">
-                  {card.icon}
-                  <span className="text-xs text-[#888888] font-sans font-medium uppercase tracking-wider block">
-                    {card.label}
-                  </span>
-                </div>
-                <span className="text-sm font-sans font-semibold text-[#f0f0f0] tracking-wide select-all">
-                  {card.value}
-                </span>
-              </div>
-            ))}
+            <div className="relative h-[300px] sm:h-[380px] w-full">
+              <TurntableCarousel
+                items={infoCards.map((card, idx) => ({
+                  label: `${card.label}: ${card.value}`,
+                  content: <InfoCard {...card} index={idx} total={infoCards.length} />,
+                }))}
+                cardWidth={CARD.w}
+                cardHeight={CARD.h}
+                corner={18}
+                depth={110}
+                sink={45}
+                motion={{ float: 18, spin: 0, settle: 50 }}
+              />
+            </div>
+            <p className="mt-4 text-center text-[9px] font-sans font-semibold uppercase tracking-[0.25em] text-[#555] select-none">
+              <span className="text-accent-highlight">✦</span> Swipe or use arrow keys
+            </p>
           </motion.div>
 
         </div>

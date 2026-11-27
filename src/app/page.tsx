@@ -19,6 +19,7 @@ import Footer from "@/components/Footer";
 import FloatingCTA from "@/components/FloatingCTA";
 import HalftoneBloom from "@/components/HalftoneBloom";
 import Masthead from "@/components/Masthead";
+import AskAIButton from "@/components/AskAIButton";
 
 export default function Home() {
   // Shared ref controlling the canvas frames and overlays simultaneously
@@ -81,6 +82,9 @@ export default function Home() {
 
       {/* Sticky viewport floating CTA */}
       <FloatingCTA loaderDone={loaderDone} />
+
+      {/* Floating AI assistant entry → /askmycv */}
+      <AskAIButton visible={loaderDone} />
 
       {/* Halftone Bloom interactive halftone ribbons background */}
       <HalftoneBloom />

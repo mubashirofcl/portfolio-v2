@@ -92,7 +92,8 @@ export default function Projects() {
     {
       title: "ASKMYCV",
       badge: "AI Engineering & RAG Evaluation",
-      githubUrl: "https://github.com/mubashirofcl",
+      githubUrl: "https://github.com/mubashirofcl/askmycv",
+      liveUrl: "/askmycv",
       stack: "RAG Pipeline · Google Gemini API · Groq (Llama 3.3) · Vector Search · Evaluation Lab",
       description: "Engineered an intelligent RAG-based CV evaluation pipeline with an automated evaluation lab that benchmarks and scores extraction quality and match results against ground-truth data.",
       bullets: [
@@ -341,8 +342,9 @@ export default function Projects() {
                   {activeProject.liveUrl && (
                     <a
                       href={activeProject.liveUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                      {...(activeProject.liveUrl.startsWith("/")
+                        ? {}
+                        : { target: "_blank", rel: "noopener noreferrer" })}
                       className="inline-flex items-center gap-1.5 text-xs font-sans font-bold uppercase tracking-wider text-black bg-white hover:bg-accent-highlight hover:text-white px-4 py-2 rounded-lg transition-all"
                     >
                       <span>{activeProject.isClientProject ? "Visit Site" : "Live Demo"}</span>

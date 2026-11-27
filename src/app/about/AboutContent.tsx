@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import DraggableClothPrint from "@/components/DraggableClothPrint";
 import Image from "next/image";
 import Link from "next/link";
 import { motion } from "framer-motion";
@@ -8,6 +9,16 @@ import { ArrowUpRight, Download, Mail } from "lucide-react";
 
 export default function AboutContent() {
   const [imgError, setImgError] = useState(false);
+  // The cloth effect needs WebGL2; fall back to the static photo without it.
+  const [glSupported, setGlSupported] = useState(true);
+
+  useEffect(() => {
+    try {
+      setGlSupported(!!document.createElement("canvas").getContext("webgl2"));
+    } catch {
+      setGlSupported(false);
+    }
+  }, []);
 
   const fadeInUp = {
     hidden: { opacity: 0, y: 30 },
@@ -38,6 +49,24 @@ export default function AboutContent() {
       >
         {/* Left Column: Photo */}
         <motion.div variants={fadeInUp} className="lg:col-span-5 flex justify-center lg:justify-end">
+          {glSupported ? (
+            <div className="flex flex-col items-center">
+              {/* Interactive cloth print: a ghost hand folds it; visitors can grab and drag it */}
+              <div className="relative w-[300px] h-[400px] sm:w-[380px] sm:h-[480px]">
+                <DraggableClothPrint
+                  image={{ src: "/photo.jpg", alt: "Mubashir Palapadiyan" }}
+                  caption="Mubashir PP"
+                  size={330}
+                  imageWidth={267}
+                  background="transparent"
+                  style={{ aspectRatio: "auto" }}
+                />
+              </div>
+              <span className="mt-1 text-[9px] font-sans font-semibold tracking-[0.25em] uppercase text-[#555] select-none">
+                <span className="text-accent-highlight">✦</span> Grab &amp; drag the photo
+              </span>
+            </div>
+          ) : (
           <div className="relative w-[280px] h-[280px] sm:w-[320px] sm:h-[320px] rounded-sm overflow-hidden flex items-center justify-center bg-[#111111]" style={{ border: "1px solid rgba(255,255,255,0.15)" }}>
             {!imgError ? (
               <Image 
@@ -55,6 +84,7 @@ export default function AboutContent() {
               </div>
             )}
           </div>
+          )}
         </motion.div>
 
         {/* Right Column: Bio */}

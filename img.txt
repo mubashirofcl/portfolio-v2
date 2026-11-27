@@ -1,0 +1,1669 @@
+/* eslint-disable */
+// Glass Carousel — Originkit
+
+// Delivered by Originkit · stack: nextjs
+"use client";
+
+// Delivered by Originkit · stack: framer
+    // Paste into a Framer code component. Property controls included.
+    import * as React from "react"
+    import { useEffect, useRef, useState } from "react"
+    /**
+     * Glass Carousel: an endless row of photos behind a liquid-glass lens. The
+     * lens is a tilted ellipse fixed over the centre: panels passing through its
+     * rim smear and split into colour, with a soft white bloom and a shimmering
+     * coloured ring. Drag, flick or scroll and the row coasts to the nearest photo;
+     * click the centred photo to lift it out of the glass while the rest drop
+     * away, click again (or Escape) to bring them back. Arrow keys step.
+     *
+     * Rendered with WebGL in two passes: the row into an offscreen texture, then
+     * a full-frame lens shader over it. Falls back to a plain row of images when
+     * WebGL is unavailable.
+     *
+     * Based on Liquid Glass Carousel from Componentry (componentry.dev) by Harsh Jadhav, MIT licensed.
+     *
+     * @framerSupportedLayoutWidth fixed
+     * @framerSupportedLayoutHeight fixed
+     * @framerIntrinsicWidth 480
+     * @framerIntrinsicHeight 320
+     */
+
+    interface Panel {
+        title: string
+        image: string
+        /** Which band of the photo's crop shows: −250 shows its bottom, 250 its top, 0 the centre. */
+        offsetY?: number
+    }
+
+    interface GlassCarouselProps {
+        items: Panel[]
+        /** Width of every card, in px. */
+        cardWidth: number
+        /** Height of every card, in px. */
+        cardHeight: number
+        gap: number
+        radius: number
+        lensSize: number
+        glowColor: string
+        background: string
+        /** Show the photo's title below it while it is opened. */
+        showTitle: boolean
+        /** Typeface of the title. */
+        font?: React.CSSProperties
+        /** Colour of the title. */
+        textColor: string
+        intro: boolean
+        onActiveChange?: (index: number) => void
+        onFocusChange?: (focused: boolean) => void
+        style?: React.CSSProperties
+    }
+
+    const IMG = (id: string) => `https://images.unsplash.com/photo-${id}?auto=format&fit=crop&w=600&h=800&q=80`
+
+    const SAMPLE: Panel[] = [
+        { title: "Project One", image: IMG("1630952588466-0ee49cfa63be") },
+        { title: "Project Two", image: IMG("1776990814741-9ebb0169ca59") },
+        { title: "Project Three", image: IMG("1675621968831-10d5117f0ad3") },
+        { title: "Project Four", image: IMG("1663498387904-d8d7d513814c") },
+        { title: "Project Five", image: IMG("1728949869833-e26c09b6cbf0") },
+        { title: "Project Six", image: IMG("1678634033564-cac302dcf4bc") },
+        { title: "Project Seven", image: IMG("1734302816082-0f136040b9e6") },
+        { title: "Project Eight", image: IMG("1636695288760-a9a876814411") },
+    ]
+
+    /** One source of truth for the signature and the panel. Cards default to the size the old
+     *  automatic layout gave in the 480×320 intrinsic frame. */
+    const DEFAULTS = {
+        cardWidth: 280,
+        cardHeight: 250,
+        gap: 12,
+        radius: 0,
+        lensSize: 1,
+        glowColor: "#00000000",
+        background: "#00000000",
+        showTitle: true,
+        textColor: "#111111",
+        intro: true,
+    }
+
+    /** The title's face, as upstream draws it (15px Inter Medium, tight tracking). */
+    const DEFAULT_FONT: React.CSSProperties = { fontFamily: "Inter", fontWeight: 500, fontSize: 15, lineHeight: "1.2em", letterSpacing: "-0.02em" }
+
+    /** Lens tuning, matched to the glass of components/LiquidGlassCarousel.tsx (its makeParams().lens),
+     *  which pulls upstream gains down so the light sits on the rim instead of filling the lens.
+     *  Sizes are in frame-height units. */
+    const LENS = {
+        sizeX: 0.565,
+        sizeY: 1,
+        posX: 0.5,
+        posY: 0.5,
+        rotation: 65,
+        zoom: 0,
+        dispersion: 11,
+        blur: 0,
+        glow: 3, // master gain over the rim and its aura (upstream 4.2)
+        whiteGlow: 0.08, // the central nova, kept faint (upstream 0.24)
+        bodyShade: 0.91, // glassy darkening toward the centre
+        // Over a transparent background the glow is light added to the page: it raises alpha only
+        // this much, so the page shows through it. (An opaque Background is unaffected.)
+        glowAlpha: 0.25,
+        novaSize: 12,
+        blueRing: 1, // a tinted halo hugging the rim (upstream 6); scaled by the Glow colour alpha
+        ringRadius: 0.49,
+        ringWidth: 0.014,
+        shimmerFreq: 12,
+        shimmerSpeed: 3.5,
+        shimmerDepth: 0.12,
+        rimStart: 0.578,
+        rimTangential: 0.6,
+        rimInward: 0,
+        rimFreq1: 2,
+        rimFreq2: 1,
+        rimLine: 0, // no hard line around the glass (upstream 1.4)
+        rimLinePos: 0.488,
+        rimLineWidth: 0.003,
+        vignette: 0,
+        vignetteSize: 0.3,
+        samples: 16,
+    }
+
+    const FOCUS = { cardDuration: 0.7, focusDuration: 0.9, stagger: 0.06, dropDist: 1.4, centerScale: 1.18, lensFade: 0.85 }
+
+    const ENTRY = {
+        delay: 0.5,
+        startH: 0.24, // of the panel height (upstream's 80px at its 333px panels)
+        riseDuration: 1.0,
+        stagger: 0.07,
+        fromBelow: 0.9,
+        growDelay: 0.25,
+        growDuration: 2.15,
+        growStagger: 0.085,
+        lensBloom: 1.4,
+    }
+
+    // Effects that fade out while a photo is lifted out of the glass.
+    const FX_KEYS = ["uDispersion", "uBlueRing", "uRimLine", "uVignette", "uZoom", "uRimTangential", "uRimInward"] as const
+    type FxKey = (typeof FX_KEYS)[number]
+
+    const REPEATS = 4
+    const CLICK_SLOP = 6
+    const TOUCH_CLICK_SLOP = 12
+    const FLICK_IDLE_MS = 90
+    const INSET = 16
+    /** Space between the opened card's bottom edge and its title, in px. */
+    const TITLE_GAP = 14
+
+    /* ------------------------------------------------------------------ easing */
+
+    type Ease = (t: number) => number
+    const power2InOut: Ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2)
+    const power3Out: Ease = (t) => 1 - Math.pow(1 - t, 4)
+    const power3InOut: Ease = (t) => (t < 0.5 ? 8 * t * t * t * t : 1 - Math.pow(-2 * t + 2, 4) / 2)
+    const power4Out: Ease = (t) => 1 - Math.pow(1 - t, 5)
+    const expoInOut: Ease = (t) =>
+        t <= 0 ? 0 : t >= 1 ? 1 : t < 0.5 ? Math.pow(2, 20 * t - 10) / 2 : (2 - Math.pow(2, -20 * t + 10)) / 2
+
+    /** A tiny stand-in for a GSAP timeline: tweens and calls at offsets, stepped from the frame loop. */
+    class Timeline {
+        private t0: number
+        private tweens: { at: number; dur: number; obj: any; key: string | number; to: number; ease: Ease; from?: number }[] = []
+        private calls: { at: number; fn: () => void }[] = []
+        constructor(delay = 0) {
+            this.t0 = performance.now() / 1000 + delay
+        }
+        to(obj: any, key: string | number, to: number, dur: number, ease: Ease, at: number) {
+            this.tweens.push({ at, dur, obj, key, to, ease })
+            return this
+        }
+        call(fn: () => void, at: number) {
+            this.calls.push({ at, fn })
+            return this
+        }
+        get duration() {
+            return Math.max(0, ...this.tweens.map((t) => t.at + t.dur), ...this.calls.map((c) => c.at))
+        }
+        /** Advance to now; returns true once everything has run. */
+        step(nowS: number) {
+            const t = nowS - this.t0
+            this.tweens = this.tweens.filter((tw) => {
+                if (t < tw.at) return true
+                if (tw.from === undefined) tw.from = tw.obj[tw.key] as number
+                const k = tw.dur <= 0 ? 1 : Math.min(1, (t - tw.at) / tw.dur)
+                tw.obj[tw.key] = tw.from + (tw.to - tw.from) * tw.ease(k)
+                return k < 1
+            })
+            this.calls = this.calls.filter((c) => {
+                if (t < c.at) return true
+                c.fn()
+                return false
+            })
+            return this.tweens.length === 0 && this.calls.length === 0
+        }
+    }
+
+    /* ----------------------------------------------------------------- shaders */
+
+    const PANEL_VERTEX = `
+    attribute vec2 aPos;
+    uniform vec2 uRes;
+    uniform vec2 uCenter;
+    uniform vec2 uSize;
+    uniform float uPad;
+    varying vec2 vLocal;
+    varying vec2 vUv;
+    void main(){
+    vec2 local = aPos * 0.5 * (uSize + 2.0 * uPad);
+    vLocal = local;
+    vUv = vec2(local.x / uSize.x + 0.5, 0.5 - local.y / uSize.y);
+    gl_Position = vec4((uCenter + local) / (uRes * 0.5), 0.0, 1.0);
+    }
+    `
+
+    const PANEL_FRAGMENT = `
+    #ifdef GL_FRAGMENT_PRECISION_HIGH
+    precision highp float;
+    #else
+    precision mediump float;
+    #endif
+    uniform sampler2D uImg;
+    uniform float uHasTex;
+    uniform vec3 uFill;
+    uniform vec2 uSize;
+    uniform float uRadius;
+    uniform float uDpr;
+    uniform vec2 uUvScale;
+    uniform vec2 uUvOffset;
+    varying vec2 vLocal;
+    varying vec2 vUv;
+    float sdRoundBox(vec2 p, vec2 b, float r){
+    vec2 q = abs(p) - b + r;
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+    }
+    void main(){
+    float r = min(uRadius, min(uSize.x, uSize.y) * 0.5);
+    float cov = clamp(0.5 - sdRoundBox(vLocal, uSize * 0.5, r) * uDpr, 0.0, 1.0);
+    if (cov <= 0.0) discard;
+    vec2 uv = clamp(vUv, 0.0, 1.0) * uUvScale + uUvOffset;
+    vec3 c = uHasTex > 0.5 ? texture2D(uImg, uv).rgb : uFill;
+    gl_FragColor = vec4(c * cov, cov);
+    }
+    `
+
+    const LENS_VERTEX = `
+    attribute vec2 aPos;
+    varying vec2 vUv;
+    void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }
+    `
+
+    // Upstream's lens shader, reworked to carry premultiplied alpha so the background can be transparent.
+    const LENS_FRAGMENT = `
+    #ifdef GL_FRAGMENT_PRECISION_HIGH
+    precision highp float;
+    #else
+    precision mediump float;
+    #endif
+    #define PI 3.14159265
+    varying vec2 vUv;
+    uniform sampler2D uTex;
+    uniform vec2 uRes;
+    uniform vec2 uCenter;
+    uniform float uSizeX;
+    uniform float uSizeY;
+    uniform float uAspect;
+    uniform float uZoom;
+    uniform float uDispersion;
+    uniform float uBlur;
+    uniform float uGlow;
+    uniform float uWhiteGlow;
+    uniform float uBodyShade;
+    uniform float uGlowAlpha;
+    uniform float uNovaSize;
+    uniform float uBlueRing;
+    uniform float uRingRadius;
+    uniform float uRingWidth;
+    uniform float uShimmer;
+    uniform float uShimmerFreq;
+    uniform float uShimmerSpeed;
+    uniform float uShimmerDepth;
+    uniform float uTime;
+    uniform float uRimStart;
+    uniform float uRimTangential;
+    uniform float uRimInward;
+    uniform float uRimFreq1;
+    uniform float uRimFreq2;
+    uniform vec3 uBlueColor;
+    uniform float uRimLine;
+    uniform float uRimLinePos;
+    uniform float uRimLineWidth;
+    uniform float uVignette;
+    uniform float uVignetteSize;
+    uniform float uRotation;
+    uniform int uSamples;
+
+    const int MAX_SAMPLES = 16;
+
+    vec4 discLens(vec2 center, float aspectCorrect, out float outA) {
+    vec2 p = (vUv - center);
+    p.x *= aspectCorrect;
+    float ca = cos(uRotation), sa = sin(uRotation);
+    p = mat2(ca, -sa, sa, ca) * p;
+    vec2 halfSize = vec2(uSizeX, uSizeY);
+    float dist = length(p / halfSize);
+    outA = 0.0;
+    float maskND = dist;
+    if (maskND > 1.0) return vec4(0.0);
+
+    float shapeND = clamp(maskND, 0.0, 1.0);
+    float nd = clamp(dist, 0.0, 1.0);
+    vec2 offset = vUv - center;
+    vec2 radialDir = normalize(offset + 1e-6);
+    vec2 tangentDir = vec2(-radialDir.y, radialDir.x);
+    float angle = atan(p.y, p.x);
+
+    float pull = uZoom * 0.30 * (nd * nd);
+    float rimStrength = smoothstep(uRimStart, 1.0, nd);
+    float fluidWave = sin(angle * uRimFreq1) * 0.55 + sin(angle * uRimFreq2) * 0.25;
+    float rScreen = (uSizeX + uSizeY) * 0.5;
+    vec2 rimOff = tangentDir * fluidWave * rimStrength * rScreen * uRimTangential;
+    vec2 rimPull = -radialDir * rimStrength * rScreen * uRimInward;
+
+    vec2 baseUV = center + offset * (1.0 - pull) + rimOff + rimPull;
+
+    float rimMask = smoothstep(0.55, 1.0, nd);
+    vec2 dispDir = offset * uDispersion * 0.004 * rimMask;
+    int N = uSamples;
+    if (N < 2) N = 2;
+    if (N > MAX_SAMPLES) N = MAX_SAMPLES;
+    vec3 col = vec3(0.0);
+    vec3 caW = vec3(0.0);
+    float alpha = 0.0;
+    for (int i = 0; i < MAX_SAMPLES; i++) {
+        if (i >= N) break;
+        float t = float(i) / float(N - 1);
+        vec2 sUV = baseUV + dispDir * (t - 0.5);
+        vec4 s = texture2D(uTex, sUV);
+        vec3 w = vec3(
+        exp(-pow((t - 0.00) / 0.38, 2.0)),
+        exp(-pow((t - 0.50) / 0.38, 2.0)),
+        exp(-pow((t - 1.00) / 0.38, 2.0))
+        );
+        col += s.rgb * w;
+        alpha += s.a * w.g;
+        caW += w;
+    }
+    col /= max(caW, vec3(0.001));
+    alpha /= max(caW.g, 0.001);
+
+    float blurFade = 1.0 - smoothstep(0.72, 0.98, nd);
+    if (uBlur > 0.01 && blurFade > 0.01) {
+        vec2 blurRad = vec2(uBlur) / uRes * blurFade;
+        vec4 bcol = vec4(0.0);
+        float btw = 0.0;
+        for (float a = 0.0; a < PI * 2.0; a += PI * 2.0 / 6.0) {
+        for (float rr = 0.4; rr <= 1.001; rr += 0.3) {
+            vec2 o = vec2(cos(a), sin(a)) * blurRad * rr;
+            float w = 1.0 - rr * 0.38;
+            bcol += texture2D(uTex, baseUV + o) * w;
+            btw += w;
+        }
+        }
+        col = mix(bcol.rgb / btw, col, rimMask);
+        alpha = mix(bcol.a / btw, alpha, rimMask);
+    }
+
+    col *= mix(uBodyShade, 1.0, smoothstep(0.0, 0.38, shapeND));
+
+    float r2 = shapeND * shapeND * 0.25;
+    float gs = max(uNovaSize * uGlow * 0.003, 0.004);
+    float nova = exp(-r2 / gs) + exp(-r2 / (gs * 7.0)) * 0.18;
+    nova *= uWhiteGlow * (uGlow / 17.0) * 1.15;
+    col += vec3(nova);
+
+    float dC = shapeND * 0.5;
+    float tR = clamp(uRingRadius, 0.1, 0.49);
+    float rW = max(uRingWidth, 0.003);
+    float ring = exp(-pow((dC - tR) / rW, 2.0));
+    ring *= uBlueRing * (uGlow / 17.0) * 1.8;
+    if (uShimmer > 0.5) ring *= sin(angle * uShimmerFreq + uTime * uShimmerSpeed) * uShimmerDepth + (1.0 - uShimmerDepth);
+    float ringAura = exp(-pow((dC - tR) / (rW * 4.0), 2.0)) * 0.2 * uBlueRing * (uGlow / 17.0);
+    // Light added by the glass, which also makes it visible over a transparent background.
+    vec3 light = vec3(nova) + uBlueColor * (ring + ringAura);
+    // The edge line, pulled most of the way toward the ring colour.
+    light += mix(vec3(1.0), uBlueColor, 0.55) * exp(-pow((dC - uRimLinePos) / max(uRimLineWidth, 0.0001), 2.0)) * uRimLine;
+    col += light;
+    // Glow is light added on top: it raises alpha only by uGlowAlpha, so over a transparent
+    // background the page shows through it (premultiplied rgb above alpha composites additively).
+    alpha = min(1.0, alpha + max(light.r, max(light.g, light.b)) * uGlowAlpha);
+
+    outA = smoothstep(1.0, 0.93, maskND);
+    return vec4(col, alpha);
+    }
+
+    void main(){
+    vec4 outc = texture2D(uTex, vUv);
+    float a = 0.0;
+    vec4 c = discLens(uCenter, uAspect, a);
+    outc = mix(outc, c, a);
+    if (uVignette > 0.001) {
+        vec2 vc = vUv - 0.5;
+        vc.x *= uAspect;
+        float d = length(vc) / max(uVignetteSize, 0.0001);
+        outc.rgb *= clamp(1.0 - uVignette * smoothstep(0.5, 1.0, d), 0.0, 1.0);
+    }
+    // The lens light and body shade are long, faint gradients; on a dark ground 8-bit output
+    // steps them into visible concentric rings. Triangular dither of about one code value
+    // (interleaved gradient noise, fixed per pixel so a still frame stays still) dissolves the
+    // steps. Only inside the glass, so the photos and a transparent ground stay bit-exact.
+    vec2 fc = gl_FragCoord.xy;
+    float n = fract(52.9829189 * fract(dot(fc, vec2(0.06711056, 0.00583715))))
+            + fract(52.9829189 * fract(dot(fc + vec2(47.0, 17.0), vec2(0.06711056, 0.00583715)))) - 1.0;
+    outc = max(outc + vec4(n / 255.0) * a, 0.0);
+    gl_FragColor = vec4(min(outc.rgb, vec3(1.0)), min(outc.a, 1.0));
+    }
+    `
+
+    /* ------------------------------------------------------------------ colour */
+
+    function parseColor(value: string): [number, number, number] {
+        const v = (value || "").trim()
+        let m = /^#([0-9a-f]{3})$/i.exec(v)
+        if (m) return [0, 1, 2].map((i) => parseInt(m![1][i] + m![1][i], 16) / 255) as [number, number, number]
+        m = /^#([0-9a-f]{6})/i.exec(v)
+        if (m) return [0, 2, 4].map((i) => parseInt(m![1].slice(i, i + 2), 16) / 255) as [number, number, number]
+        m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(v)
+        if (m) return [+m[1] / 255, +m[2] / 255, +m[3] / 255]
+        return [1, 1, 1]
+    }
+
+    /** Alpha of a CSS colour, so "transparent" and rgba() let the page show through. */
+    function parseAlpha(value: string): number {
+        const v = (value || "").trim()
+        if (/^transparent$/i.test(v)) return 0
+        let m = /^#[0-9a-f]{6}([0-9a-f]{2})$/i.exec(v)
+        if (m) return parseInt(m[1], 16) / 255
+        m = /^rgba\(\s*[\d.]+[\s,]+[\d.]+[\s,]+[\d.]+[\s,/]+([\d.]+)(%?)/i.exec(v)
+        if (m) return Math.min(1, +m[1] / (m[2] ? 100 : 1))
+        return 1
+    }
+
+    // three converts uniform colours to linear; matching that keeps the ring's colour as upstream renders it.
+    const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4))
+
+    function prefersReducedMotion() {
+        return typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    }
+
+    /* ------------------------------------------------------------------ engine */
+
+    interface Handle {
+        closeFocus: () => void
+        toggleFocus: () => void
+        next: () => void
+        previous: () => void
+        destroy: () => void
+    }
+
+    /** What the engine reads every frame, so dragging these sliders updates the row without a rebuild. */
+    interface LiveOptions {
+        cardWidth: number
+        cardHeight: number
+        gap: number
+        radius: number
+        lensSize: number
+        glowColor: string
+        background: string
+        offsets: number[]
+    }
+
+    /** Card Width / Card Height in px, clamped; one place the engine and the fallback share. */
+    const clampPx = (v: unknown, d: number) => Math.min(1200, Math.max(20, typeof v === "number" && Number.isFinite(v) ? v : d))
+    const cardW = (v: unknown) => clampPx(v, DEFAULTS.cardWidth)
+    const cardH = (v: unknown) => clampPx(v, DEFAULTS.cardHeight)
+
+    /** Y Offset −250…250 as the photo's vertical position, a share of its crop (0 = top, 1 = bottom). */
+    const offsetShare = (v: unknown) => {
+        const o = Math.min(250, Math.max(-250, typeof v === "number" && Number.isFinite(v) ? v : 0))
+        return 0.5 - (o / 250) * 0.5
+    }
+
+    interface EngineOptions {
+        items: Panel[]
+        live: () => LiveOptions
+        /** Photo the row opens on, so a rebuild (new images) keeps the user's place. */
+        startIndex: number
+        intro: boolean
+        onActiveChange: (index: number) => void
+        onFocusChange: (open: boolean) => void
+        onLost: () => void
+    }
+
+    function compile(gl: WebGLRenderingContext, type: number, src: string) {
+        const s = gl.createShader(type)
+        if (!s) return null
+        gl.shaderSource(s, src)
+        gl.compileShader(s)
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+            console.warn("GlassCarousel shader:", gl.getShaderInfoLog(s))
+            gl.deleteShader(s)
+            return null
+        }
+        return s
+    }
+
+    function link(gl: WebGLRenderingContext, vs: string, fs: string) {
+        const v = compile(gl, gl.VERTEX_SHADER, vs)
+        const f = compile(gl, gl.FRAGMENT_SHADER, fs)
+        const p = gl.createProgram()
+        if (!v || !f || !p) return null
+        gl.attachShader(p, v)
+        gl.attachShader(p, f)
+        gl.bindAttribLocation(p, 0, "aPos")
+        gl.linkProgram(p)
+        gl.deleteShader(v)
+        gl.deleteShader(f)
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+            console.warn("GlassCarousel program:", gl.getProgramInfoLog(p))
+            gl.deleteProgram(p)
+            return null
+        }
+        const cache: Record<string, WebGLUniformLocation | null> = {}
+        const u = (name: string) => (name in cache ? cache[name] : (cache[name] = gl.getUniformLocation(p, name)))
+        return { p, u }
+    }
+
+    const isPow2 = (n: number) => (n & (n - 1)) === 0
+    const nextPow2 = (n: number) => Math.pow(2, Math.ceil(Math.log2(Math.max(1, n))))
+
+    function createEngine(mount: HTMLElement, cursorEl: HTMLElement | null, cursorLabel: HTMLElement | null, options: EngineOptions): Handle | null {
+        const reduced = prefersReducedMotion()
+        const entryOn = options.intro && !reduced
+        const items = options.items
+        if (items.length === 0) return null
+
+        const canvas = document.createElement("canvas")
+        const attrs: WebGLContextAttributes = { antialias: false, alpha: true, depth: false, stencil: false, premultipliedAlpha: true }
+        const gl2 = canvas.getContext("webgl2", attrs) as WebGL2RenderingContext | null
+        const gl = (gl2 || canvas.getContext("webgl", attrs)) as WebGLRenderingContext | null
+        if (!gl) return null
+        const isGL2 = !!gl2
+
+        const panelProg = link(gl, PANEL_VERTEX, PANEL_FRAGMENT)
+        const lensProg = link(gl, LENS_VERTEX, LENS_FRAGMENT)
+        if (!panelProg || !lensProg) return null
+
+        const aniso =
+            gl.getExtension("EXT_texture_filter_anisotropic") ||
+            gl.getExtension("WEBKIT_EXT_texture_filter_anisotropic") ||
+            gl.getExtension("MOZ_EXT_texture_filter_anisotropic")
+        const maxAniso = aniso ? (gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number) : 0
+
+        const quad = gl.createBuffer()
+        gl.bindBuffer(gl.ARRAY_BUFFER, quad)
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW)
+        gl.enableVertexAttribArray(0)
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+
+        canvas.style.display = "block"
+        canvas.style.width = "100%"
+        canvas.style.height = "100%"
+        canvas.style.touchAction = "pan-y"
+        canvas.style.userSelect = "none"
+        canvas.setAttribute("aria-hidden", "true")
+        mount.appendChild(canvas)
+
+        let W = Math.max(1, mount.clientWidth)
+        let H = Math.max(1, mount.clientHeight)
+        let dpr = Math.min(window.devicePixelRatio || 1, 2)
+        // Card Width / Card Height are the panel's size in px; read live so dragging them re-lays the row.
+        let PANEL_H = cardH(options.live().cardHeight)
+        let ASPECT = cardW(options.live().cardWidth) / PANEL_H
+        let GAP = Math.max(0, options.live().gap)
+        const EASE = reduced ? 0.28 : 0.09
+        const SNAP_EASE = reduced ? 0.22 : 0.05
+        const WHEEL = 1.4
+        const DRAG = 1
+        const TOUCH_DRAG = 1
+        const TOUCH_EASE = 0.22
+        const FRICTION = 0.865
+        const SNAP_IDLE_MS = 120
+        const SHRINK_MAX = 60
+        const SHRINK_ATTACK = 0.25
+        const SHRINK_DECAY = 0.06
+        const dur = (s: number) => (reduced ? 0 : s)
+        const startH = () => PANEL_H * ENTRY.startH
+
+        // Background and Glow are parsed only when their value changes, so editing them never rebuilds.
+        let bgKey = ""
+        let glowKey = ""
+        let bgAlpha = 0
+        let bg = [0, 0, 0]
+        let glow = [0, 0, 0]
+        let glowGain = 1 // the Glow colour alpha: 0% leaves nothing but refraction
+        function syncColors(live: LiveOptions) {
+            if (live.background !== bgKey) {
+                bgKey = live.background
+                bgAlpha = parseAlpha(bgKey)
+                bg = parseColor(bgKey).map((c) => c * bgAlpha)
+            }
+            if (live.glowColor !== glowKey) {
+                glowKey = live.glowColor
+                glow = parseColor(glowKey).map(toLinear)
+                glowGain = parseAlpha(glowKey)
+            }
+        }
+        syncColors(options.live())
+        const fill = [0.867, 0.867, 0.867]
+
+        // Bound for placeholder panels, so the offscreen target is never sampled while drawn into.
+        const blank = gl.createTexture()
+        gl.bindTexture(gl.TEXTURE_2D, blank)
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([221, 221, 221, 255]))
+
+        /* offscreen target the row is drawn into */
+        const rtTex = gl.createTexture()
+        const fbo = gl.createFramebuffer()
+        function sizeTargets() {
+            const bw = Math.max(1, Math.round(W * dpr))
+            const bh = Math.max(1, Math.round(H * dpr))
+            canvas.width = bw
+            canvas.height = bh
+            gl!.bindTexture(gl!.TEXTURE_2D, rtTex)
+            gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, bw, bh, 0, gl!.RGBA, gl!.UNSIGNED_BYTE, null)
+            gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_MIN_FILTER, gl!.LINEAR)
+            gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_MAG_FILTER, gl!.LINEAR)
+            gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_WRAP_S, gl!.CLAMP_TO_EDGE)
+            gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_WRAP_T, gl!.CLAMP_TO_EDGE)
+            gl!.bindFramebuffer(gl!.FRAMEBUFFER, fbo)
+            gl!.framebufferTexture2D(gl!.FRAMEBUFFER, gl!.COLOR_ATTACHMENT0, gl!.TEXTURE_2D, rtTex, 0)
+            gl!.bindFramebuffer(gl!.FRAMEBUFFER, null)
+        }
+        sizeTargets()
+
+        /* photos */
+        type Source = { tex: WebGLTexture | null; imgAspect: number; img: HTMLImageElement | null }
+        let destroyed = false
+        const sources: Source[] = items.map((item) => {
+            const s: Source = { tex: null, imgAspect: 1, img: null }
+            if (!item.image) return s
+            const img = new Image()
+            img.crossOrigin = "anonymous"
+            img.decoding = "async"
+            img.onload = () => {
+                if (destroyed || !img.naturalWidth) return
+                let source: TexImageSource = img
+                // WebGL1 can only mipmap power-of-two textures, so resample those first.
+                if (!isGL2 && (!isPow2(img.naturalWidth) || !isPow2(img.naturalHeight))) {
+                    const c = document.createElement("canvas")
+                    c.width = Math.min(1024, nextPow2(img.naturalWidth))
+                    c.height = Math.min(1024, nextPow2(img.naturalHeight))
+                    c.getContext("2d")?.drawImage(img, 0, 0, c.width, c.height)
+                    source = c
+                }
+                const tex = gl.createTexture()
+                gl.bindTexture(gl.TEXTURE_2D, tex)
+                gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
+                try {
+                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source)
+                } catch {
+                    gl.deleteTexture(tex)
+                    return
+                }
+                gl.generateMipmap(gl.TEXTURE_2D)
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+                if (aniso && maxAniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso))
+                s.tex = tex
+                s.imgAspect = img.naturalWidth / img.naturalHeight
+            }
+            img.src = item.image
+            s.img = img
+            return s
+        })
+
+        // Every panel shares one aspect, so the row's rhythm never shifts while photos load.
+        const slotWidth = () => ASPECT * PANEL_H + GAP
+        const N = sources.length
+        let totalWidth = slotWidth() * N
+        const recomputeTotal = () => (totalWidth = slotWidth() * N)
+        const slotCenter = (i: number) => i * slotWidth() + slotWidth() / 2 - GAP / 2
+
+        function centerForIndex(idx: number) {
+            const loop = Math.floor(idx / N)
+            const s = ((idx % N) + N) % N
+            return slotCenter(s) + loop * totalWidth
+        }
+
+        function nearest(value: number) {
+            let best = 0
+            let bestI = 0
+            let bestDist = Infinity
+            for (let i = 0; i < N; i++) {
+                const c = slotCenter(i)
+                const k = Math.round((value - c) / totalWidth)
+                const d = Math.abs(c + k * totalWidth - value)
+                if (d < bestDist) {
+                    bestDist = d
+                    best = i + k * N
+                    bestI = i
+                }
+            }
+            return { index: best, src: bestI }
+        }
+        const nearestIndex = (v: number) => nearest(v).index
+        const centerIndex = (v: number) => nearest(v).src
+
+        type Draw = { visible: boolean; x: number; y: number; w: number; h: number }
+        const pool: { srcIndex: number; draw: Draw }[] = []
+        for (let r = 0; r < REPEATS; r++) for (let i = 0; i < N; i++) pool.push({ srcIndex: i, draw: { visible: false, x: 0, y: 0, w: 0, h: 0 } })
+
+        let scroll = centerForIndex(((options.startIndex % N) + N) % N)
+        let target = scroll
+        let velocity = 0
+        let prevScroll = scroll
+        let scrollEnergy = 0
+        let pendingFocus: { srcIndex: number } | null = null
+        let lastInput = performance.now()
+        let snapped = false
+        let lastCenter = -1
+
+        const fx: Record<FxKey, number> = {
+            uDispersion: LENS.dispersion,
+            uBlueRing: LENS.blueRing,
+            uRimLine: LENS.rimLine,
+            uVignette: LENS.vignette,
+            uZoom: LENS.zoom,
+            uRimTangential: LENS.rimTangential,
+            uRimInward: LENS.rimInward,
+        }
+
+        const focusState = { active: false, srcIndex: -1, poolIdx: -1, lensFx: entryOn ? 0 : 1, anim: null as Timeline | null }
+        const drop = new Array(pool.length).fill(0)
+        const focusScale = { v: 1 }
+        const lastCenterX: Array<number | undefined> = new Array(pool.length)
+        const pEntry = new Array(pool.length).fill(entryOn ? 0 : 1)
+        const growArr = new Array(pool.length).fill(entryOn ? 0 : 1)
+        let entryActive = entryOn
+        let entrySettled = false
+        let entryAnim: Timeline | null = null
+        const timelines = new Set<Timeline>()
+        const run = (tl: Timeline) => (timelines.add(tl), tl)
+
+        type Rect = { left: number; right: number; top: number; bottom: number; poolIdx: number; srcIndex: number; centerX: number }
+        let panelRects: Rect[] = []
+        let centeredPanel: { srcIndex: number; centerX: number; poolIdx: number } | null = null
+
+        function layout() {
+            panelRects = []
+            centeredPanel = null
+            let centeredDist = Infinity
+            const half = W / 2
+            const buffer = PANEL_H
+            const inEntry = entryActive || entrySettled
+            const midRep = Math.floor(REPEATS / 2)
+            pool.forEach((p, poolIdx) => {
+                const d = p.draw
+                const rep = Math.floor(poolIdx / N)
+                const i = p.srcIndex
+                let x = slotCenter(i) - scroll
+                x = ((x % totalWidth) + totalWidth) % totalWidth
+                x += (rep - midRep) * totalWidth
+                if (x > half + totalWidth) x -= totalWidth * REPEATS
+                const centerX = x
+                if (!inEntry && (centerX < -half - buffer || centerX > half + buffer)) {
+                    d.visible = false
+                    lastCenterX[poolIdx] = undefined
+                    return
+                }
+                lastCenterX[poolIdx] = centerX
+
+                const shrink = 1 - 0.25 * scrollEnergy
+                const h = PANEL_H * shrink
+                const wPx = ASPECT * PANEL_H * shrink
+
+                let y = 0
+                const isFocused = focusState.active && focusState.poolIdx === poolIdx
+                const dp = drop[poolIdx] || 0
+                let drawW = wPx
+                let drawH = h
+                if (isFocused) {
+                    drawW = wPx * focusScale.v
+                    drawH = h * focusScale.v
+                } else if (dp > 0) {
+                    y = -dp * H * FOCUS.dropDist
+                }
+
+                d.visible = true
+                let finalX = centerX
+                let finalY = y
+                let finalW = drawW
+                let finalH = drawH
+                if (inEntry) {
+                    // During the intro only the middle repeat shows, packed by each panel's current size.
+                    if (rep !== midRep) {
+                        d.visible = false
+                        lastCenterX[poolIdx] = undefined
+                        return
+                    }
+                    const g = growArr[poolIdx] || 0
+                    finalH = startH() + (drawH - startH()) * g
+                    finalW = finalH * ASPECT
+                    const cSrc = centerIndex(scroll)
+                    let di = i - cSrc
+                    if (di > N / 2) di -= N
+                    if (di < -N / 2) di += N
+                    const slotH = (s: number) => startH() + (PANEL_H - startH()) * (growArr[midRep * N + s] || 0)
+                    let off = 0
+                    const dir = Math.sign(di)
+                    for (let k = 0; k < Math.abs(di); k++) {
+                        const sa = (((cSrc + dir * k) % N) + N) % N
+                        const sb = (((cSrc + dir * (k + 1)) % N) + N) % N
+                        off += dir * ((ASPECT * slotH(sa) + ASPECT * slotH(sb)) / 2 + GAP)
+                    }
+                    finalX = off
+                    if (finalX < -half - buffer || finalX > half + buffer) {
+                        d.visible = false
+                        lastCenterX[poolIdx] = undefined
+                        return
+                    }
+                    const below = -H * ENTRY.fromBelow
+                    finalY = below + (y - below) * (pEntry[poolIdx] || 0)
+                }
+
+                d.x = finalX
+                d.y = finalY
+                d.w = finalW
+                d.h = finalH
+
+                const sx = centerX + W / 2
+                const sy = H / 2 - y
+                panelRects.push({ left: sx - drawW / 2, right: sx + drawW / 2, top: sy - drawH / 2, bottom: sy + drawH / 2, poolIdx, srcIndex: i, centerX })
+                if (Math.abs(centerX) < centeredDist) {
+                    centeredDist = Math.abs(centerX)
+                    centeredPanel = { srcIndex: i, centerX, poolIdx }
+                }
+            })
+        }
+
+        function panelAt(px: number, py: number) {
+            for (const r of panelRects) if (px >= r.left && px <= r.right && py >= r.top && py <= r.bottom) return r
+            return null
+        }
+
+        const localPoint = (e: { clientX: number; clientY: number }) => {
+            const rect = canvas.getBoundingClientRect()
+            // The preview may scale the frame; map back to layout pixels.
+            const sx = rect.width ? W / rect.width : 1
+            const sy = rect.height ? H / rect.height : 1
+            return { x: (e.clientX - rect.left) * sx, y: (e.clientY - rect.top) * sy }
+        }
+
+        /* pointer, wheel and the "View" cursor */
+        let dragging = false
+        let dragPointerId: number | null = null
+        let dragLastX = 0
+        let dragDist = 0
+        let dragVel = 0
+        let dragMoveT = 0
+        let suppressClick = false
+        let dragPointerType = "mouse"
+        let lastPointerX = NaN
+        let lastPointerY = NaN
+        let pointerInside = false
+        let lastPointerType = "mouse"
+        let overPanel = false
+        let hoverPanel = false
+        let cursorNow = ""
+        const cursor = { x: 0, y: 0, tx: 0, ty: 0, placed: false }
+
+        const setCursor = (v: string) => {
+            if (v === cursorNow) return
+            cursorNow = v
+            canvas.style.cursor = v
+        }
+        const inputLocked = () => focusState.active || entryActive || entrySettled
+        function updateCursor() {
+            if (inputLocked()) return setCursor("")
+            if (dragging) return setCursor("grabbing")
+            return setCursor(hoverPanel ? "grab" : "")
+        }
+        function setView(on: boolean) {
+            if (entryActive || entrySettled || dragging) on = false
+            if (on === overPanel) return updateCursor()
+            overPanel = on
+            updateCursor()
+            if (cursorLabel) {
+                cursorLabel.style.transition = on
+                    ? "transform .35s cubic-bezier(.165,.84,.44,1), opacity .35s cubic-bezier(.165,.84,.44,1)"
+                    : "transform .25s cubic-bezier(.895,.03,.685,.22), opacity .25s cubic-bezier(.895,.03,.685,.22)"
+                cursorLabel.style.transform = `translate(20%, 30%) scale(${on ? 1 : 0})`
+                cursorLabel.style.opacity = on ? "1" : "0"
+            }
+        }
+        function setHover(on: boolean) {
+            hoverPanel = on
+            setView(on)
+        }
+        function refreshHover() {
+            if (!pointerInside || lastPointerType !== "mouse" || !Number.isFinite(lastPointerX)) return
+            setHover(!focusState.active && panelAt(lastPointerX, lastPointerY) !== null)
+        }
+
+        function onWheel(e: WheelEvent) {
+            e.preventDefault()
+            if (inputLocked()) return
+            pendingFocus = null
+            target += (e.deltaY || e.deltaX) * WHEEL
+            lastInput = performance.now()
+            snapped = false
+        }
+
+        function onPointerDown(e: PointerEvent) {
+            suppressClick = false
+            if (inputLocked() || dragging) return
+            if (e.button !== 0 && e.pointerType === "mouse") return
+            dragging = true
+            dragPointerId = e.pointerId
+            dragPointerType = e.pointerType || "mouse"
+            try {
+                canvas.setPointerCapture(e.pointerId)
+            } catch {
+                /* best-effort */
+            }
+            const p = localPoint(e)
+            dragLastX = p.x
+            lastPointerX = p.x
+            lastPointerY = p.y
+            dragDist = 0
+            dragVel = 0
+            dragMoveT = performance.now()
+            setView(false)
+            velocity = 0
+            pendingFocus = null
+            snapped = false
+            lastInput = dragMoveT
+        }
+
+        function onPointerMove(e: PointerEvent) {
+            const p = localPoint(e)
+            if (dragging && e.pointerId === dragPointerId) {
+                const sens = dragPointerType === "mouse" ? DRAG : TOUCH_DRAG
+                const dx = p.x - dragLastX
+                dragLastX = p.x
+                dragDist += Math.abs(dx)
+                target -= dx * sens
+                dragVel = dragVel * 0.6 + -dx * sens * 0.4
+                dragMoveT = performance.now()
+                lastInput = dragMoveT
+                snapped = false
+            }
+            lastPointerX = p.x
+            lastPointerY = p.y
+            lastPointerType = e.pointerType || "mouse"
+            pointerInside = true
+            if (e.pointerType !== "mouse") return
+            cursor.tx = p.x
+            cursor.ty = p.y
+            if (!cursor.placed) {
+                cursor.x = p.x
+                cursor.y = p.y
+                cursor.placed = true
+            }
+            setHover(!focusState.active && panelAt(p.x, p.y) !== null)
+        }
+
+        function onPointerUp(e: PointerEvent) {
+            if (!dragging) return
+            if (dragPointerId !== null && e.pointerId !== dragPointerId) return
+            dragging = false
+            try {
+                if (dragPointerId !== null) canvas.releasePointerCapture(dragPointerId)
+            } catch {
+                /* already released */
+            }
+            dragPointerId = null
+            velocity = performance.now() - dragMoveT > FLICK_IDLE_MS ? 0 : dragVel
+            dragVel = 0
+            lastInput = performance.now()
+            snapped = false
+            suppressClick = dragDist > (dragPointerType === "mouse" ? CLICK_SLOP : TOUCH_CLICK_SLOP)
+            if (dragPointerType === "mouse") setHover(panelAt(lastPointerX, lastPointerY) !== null)
+            else updateCursor()
+        }
+
+        const onEnter = (e: PointerEvent) => {
+            pointerInside = true
+            lastPointerType = e.pointerType || "mouse"
+        }
+        const onLeave = () => {
+            pointerInside = false
+            cursor.placed = false
+            setHover(false)
+        }
+
+        function onClick(e: MouseEvent) {
+            if (suppressClick) {
+                suppressClick = false
+                return
+            }
+            if (focusState.active) {
+                closeFocus()
+                return
+            }
+            if (inputLocked()) return
+            const p = localPoint(e)
+            const hit = panelAt(p.x, p.y)
+            if (!hit) return
+            if (centeredPanel && hit.poolIdx === centeredPanel.poolIdx) {
+                pendingFocus = null
+                openFocus()
+                return
+            }
+            // A side photo only slides to the centre; it opens when clicked there, never on its own.
+            velocity = 0
+            target = centerForIndex(nearestIndex(scroll + hit.centerX))
+            snapped = true
+            pendingFocus = null
+        }
+
+        /* focus: lift the centred photo, drop the rest in waves outward */
+        function ranks(list: { idx: number; dist: number }[], gap: (a: number, b: number) => boolean) {
+            let rank = 0
+            let prev = -1
+            return list.map((o) => {
+                if (prev >= 0 && gap(o.dist, prev)) rank += 1
+                prev = o.dist
+                return { idx: o.idx, rank }
+            })
+        }
+
+        function openFocus() {
+            if (focusState.active || !centeredPanel) return
+            focusState.active = true
+            focusState.srcIndex = centeredPanel.srcIndex
+            const focusPoolIdx = centeredPanel.poolIdx
+            focusState.poolIdx = focusPoolIdx
+            target = centerForIndex(nearestIndex(scroll))
+            const focusX = lastCenterX[focusPoolIdx] || 0
+            const others = pool
+                .map((_, idx) => ({ idx, x: lastCenterX[idx] }))
+                .filter((o) => o.idx !== focusPoolIdx && o.x !== undefined)
+                .map((o) => ({ idx: o.idx, dist: Math.abs((o.x ?? 0) - focusX) }))
+                .sort((a, b) => a.dist - b.dist)
+            if (focusState.anim) timelines.delete(focusState.anim)
+            const tl = run(new Timeline())
+            tl.to(focusState, "lensFx", 0, dur(FOCUS.lensFade), power3Out, 0)
+            tl.to(focusScale, "v", FOCUS.centerScale, dur(FOCUS.focusDuration), power3Out, 0)
+            ranks(others, (d, p) => d - p > 1).forEach((o) => tl.to(drop, o.idx, 1, dur(FOCUS.cardDuration), power4Out, dur(o.rank * FOCUS.stagger)))
+            focusState.anim = tl
+            setView(false)
+            options.onFocusChange(true)
+        }
+
+        function closeFocus() {
+            if (!focusState.active) return
+            if (focusState.anim) timelines.delete(focusState.anim)
+            const focusX = lastCenterX[focusState.poolIdx] || 0
+            const others = pool
+                .map((_, idx) => ({ idx, x: lastCenterX[idx] }))
+                .filter((o) => o.x !== undefined && (drop[o.idx] || 0) > 0)
+                .map((o) => ({ idx: o.idx, dist: Math.abs((o.x ?? 0) - focusX) }))
+                .sort((a, b) => b.dist - a.dist)
+            options.onFocusChange(false)
+            const tl = run(new Timeline())
+            tl.to(focusState, "lensFx", 1, dur(FOCUS.lensFade * 0.8), power3InOut, 0)
+            tl.to(focusScale, "v", 1, dur(FOCUS.focusDuration * 0.85), power3Out, 0)
+            ranks(others, (d, p) => p - d > 1).forEach((o) =>
+                tl.to(drop, o.idx, 0, dur(FOCUS.cardDuration * 0.85), power4Out, dur(o.rank * FOCUS.stagger * 0.7))
+            )
+            tl.call(() => {
+                focusState.active = false
+                focusState.srcIndex = -1
+                updateCursor()
+            }, tl.duration)
+            focusState.anim = tl
+        }
+
+        /* intro: small tiles rise in, then grow outward from the centre while the lens blooms */
+        function playEntry() {
+            for (let k = 0; k < pEntry.length; k++) pEntry[k] = 0
+            for (let k = 0; k < growArr.length; k++) growArr[k] = 0
+            entryActive = true
+            entrySettled = false
+            focusState.lensFx = 0
+            target = centerForIndex(nearestIndex(scroll))
+            scroll = target
+            velocity = 0
+            snapped = true
+            layout()
+            const shown: number[] = []
+            for (let k = 0; k < lastCenterX.length; k++) if (lastCenterX[k] !== undefined) shown.push(k)
+            const tl = run(new Timeline(ENTRY.delay))
+            const spread = ENTRY.stagger * Math.max(shown.length - 1, 1)
+            let lastRiseEnd = 0
+            shown.forEach((idx) => {
+                const at = Math.random() * spread
+                lastRiseEnd = Math.max(lastRiseEnd, at + ENTRY.riseDuration)
+                tl.to(pEntry, idx, 1, ENTRY.riseDuration, power3Out, at)
+            })
+            tl.call(() => {
+                entryActive = false
+                entrySettled = true
+            }, lastRiseEnd)
+            const cSrc = centerIndex(scroll)
+            const midRep = Math.floor(REPEATS / 2)
+            const grow: { idx: number; rank: number }[] = []
+            let maxRank = 0
+            for (let k = 0; k < lastCenterX.length; k++) {
+                if (lastCenterX[k] === undefined || Math.floor(k / N) !== midRep) continue
+                let di = (k % N) - cSrc
+                if (di > N / 2) di -= N
+                if (di < -N / 2) di += N
+                maxRank = Math.max(maxRank, Math.abs(di))
+                grow.push({ idx: k, rank: Math.abs(di) })
+            }
+            const growStart = lastRiseEnd + ENTRY.growDelay
+            let growEnd = growStart
+            tl.to(focusState, "lensFx", 1, ENTRY.lensBloom, power2InOut, growStart)
+            grow.forEach((o) => {
+                const at = growStart + (maxRank - o.rank) * ENTRY.growStagger
+                growEnd = Math.max(growEnd, at + ENTRY.growDuration)
+                tl.to(growArr, o.idx, 1, ENTRY.growDuration, expoInOut, at)
+            })
+            tl.call(() => {
+                entrySettled = false
+                for (let k = 0; k < growArr.length; k++) growArr[k] = 1
+                updateCursor()
+            }, growEnd)
+            entryAnim = tl
+        }
+
+        function step(direction: number) {
+            if (inputLocked()) return
+            velocity = 0
+            pendingFocus = null
+            target = centerForIndex(nearestIndex(scroll) + direction)
+            snapped = true
+            lastInput = performance.now()
+        }
+
+        canvas.addEventListener("wheel", onWheel, { passive: false })
+        canvas.addEventListener("pointerdown", onPointerDown)
+        canvas.addEventListener("pointermove", onPointerMove)
+        canvas.addEventListener("pointerup", onPointerUp)
+        canvas.addEventListener("pointercancel", onPointerUp)
+        canvas.addEventListener("pointerenter", onEnter)
+        canvas.addEventListener("pointerleave", onLeave)
+        canvas.addEventListener("click", onClick)
+
+        const onLost = (e: Event) => {
+            e.preventDefault()
+            running = false
+            options.onLost()
+        }
+        canvas.addEventListener("webglcontextlost", onLost)
+
+        /* frame loop */
+        let raf = 0
+        let running = true
+        let visible = true
+        const rotation = (LENS.rotation * Math.PI) / 180
+
+        let liveNow: LiveOptions = options.live()
+
+        function render() {
+            const g = gl!
+            const bw = canvas.width
+            const bh = canvas.height
+
+            g.bindFramebuffer(g.FRAMEBUFFER, fbo)
+            g.viewport(0, 0, bw, bh)
+            g.clearColor(bg[0], bg[1], bg[2], bgAlpha)
+            g.clear(g.COLOR_BUFFER_BIT)
+            g.useProgram(panelProg!.p)
+            const u = panelProg!.u
+            g.uniform2f(u("uRes"), W, H)
+            g.uniform1f(u("uDpr"), dpr)
+            g.uniform1f(u("uRadius"), liveNow.radius)
+            g.uniform1f(u("uPad"), 1)
+            g.uniform3f(u("uFill"), fill[0], fill[1], fill[2])
+            g.uniform1i(u("uImg"), 0)
+            g.activeTexture(g.TEXTURE0)
+            g.enable(g.BLEND)
+            g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA)
+            for (const p of pool) {
+                const d = p.draw
+                if (!d.visible || d.w <= 0 || d.h <= 0) continue
+                const src = sources[p.srcIndex]
+                g.uniform2f(u("uCenter"), d.x, d.y)
+                g.uniform2f(u("uSize"), d.w, d.h)
+                if (src.tex) {
+                    // Cover-fit the photo into the panel.
+                    const pa = ASPECT
+                    const ia = src.imgAspect
+                    const sx = ia > pa ? pa / ia : 1
+                    const sy = ia > pa ? 1 : ia / pa
+                    g.bindTexture(g.TEXTURE_2D, src.tex)
+                    g.uniform1f(u("uHasTex"), 1)
+                    g.uniform2f(u("uUvScale"), sx, sy)
+                    // Y Offset picks which band of the vertical crop shows, as a share of that crop, so every
+                    // step of the slider moves the photo whatever its shape. Read each frame, so dragging it
+                    // re-frames the row live. A photo wider than the panel has no vertical crop to move.
+                    g.uniform2f(u("uUvOffset"), (1 - sx) / 2, (1 - sy) * offsetShare(liveNow.offsets[p.srcIndex]))
+                } else {
+                    g.bindTexture(g.TEXTURE_2D, blank)
+                    g.uniform1f(u("uHasTex"), 0)
+                }
+                g.drawArrays(g.TRIANGLE_STRIP, 0, 4)
+            }
+            g.disable(g.BLEND)
+
+            g.bindFramebuffer(g.FRAMEBUFFER, null)
+            g.viewport(0, 0, bw, bh)
+            g.useProgram(lensProg!.p)
+            const l = lensProg!.u
+            g.bindTexture(g.TEXTURE_2D, rtTex)
+            g.uniform1i(l("uTex"), 0)
+            g.uniform2f(l("uRes"), bw, bh)
+            g.uniform2f(l("uCenter"), LENS.posX, LENS.posY)
+            g.uniform1f(l("uSizeX"), LENS.sizeX * liveNow.lensSize)
+            g.uniform1f(l("uSizeY"), LENS.sizeY * liveNow.lensSize)
+            g.uniform1f(l("uAspect"), W / H)
+            g.uniform1f(l("uRotation"), rotation)
+            g.uniform1f(l("uBlur"), LENS.blur)
+            g.uniform1f(l("uGlow"), LENS.glow)
+            g.uniform1f(l("uWhiteGlow"), LENS.whiteGlow)
+            g.uniform1f(l("uBodyShade"), LENS.bodyShade)
+            g.uniform1f(l("uGlowAlpha"), LENS.glowAlpha)
+            g.uniform1f(l("uNovaSize"), LENS.novaSize)
+            g.uniform1f(l("uRingRadius"), LENS.ringRadius)
+            g.uniform1f(l("uRingWidth"), LENS.ringWidth)
+            g.uniform1f(l("uShimmer"), reduced ? 0 : 1)
+            g.uniform1f(l("uShimmerFreq"), LENS.shimmerFreq)
+            g.uniform1f(l("uShimmerSpeed"), LENS.shimmerSpeed)
+            g.uniform1f(l("uShimmerDepth"), LENS.shimmerDepth)
+            g.uniform1f(l("uTime"), performance.now() * 0.001)
+            g.uniform1f(l("uRimStart"), LENS.rimStart)
+            g.uniform1f(l("uRimFreq1"), LENS.rimFreq1)
+            g.uniform1f(l("uRimFreq2"), LENS.rimFreq2)
+            g.uniform3f(l("uBlueColor"), glow[0], glow[1], glow[2])
+            g.uniform1f(l("uRimLinePos"), LENS.rimLinePos)
+            g.uniform1f(l("uRimLineWidth"), LENS.rimLineWidth)
+            g.uniform1f(l("uVignetteSize"), LENS.vignetteSize)
+            g.uniform1i(l("uSamples"), LENS.samples)
+            for (const key of FX_KEYS) g.uniform1f(l(key), fx[key] * focusState.lensFx * (key === "uBlueRing" ? glowGain : 1))
+            g.drawArrays(g.TRIANGLE_STRIP, 0, 4)
+        }
+
+        function tick() {
+            if (!running) return
+            if (!visible || document.hidden) {
+                raf = 0
+                return
+            }
+            const nowS = performance.now() / 1000
+            timelines.forEach((tl) => tl.step(nowS) && timelines.delete(tl))
+
+            // Card size, Gap, Radius, Lens size and colours apply in place, on the same photo, rather
+            // than rebuilding the carousel (which would replay the intro on every slider step).
+            liveNow = options.live()
+            syncColors(liveNow)
+            const nextGap = Math.max(0, liveNow.gap)
+            const nextH = cardH(liveNow.cardHeight)
+            const nextA = cardW(liveNow.cardWidth) / nextH
+            if (nextGap !== GAP || nextH !== PANEL_H || nextA !== ASPECT) {
+                const idx = nearestIndex(scroll)
+                const off = scroll - centerForIndex(idx)
+                GAP = nextGap
+                PANEL_H = nextH
+                ASPECT = nextA
+                recomputeTotal()
+                const c = centerForIndex(idx)
+                target = c + (target - scroll)
+                scroll = c + off
+                prevScroll = scroll
+            }
+
+            if (!dragging) {
+                target += velocity
+                velocity *= FRICTION
+                if (Math.abs(velocity) < 0.05) velocity = 0
+                if (!snapped && !focusState.active && performance.now() - lastInput > SNAP_IDLE_MS) {
+                    target = centerForIndex(nearestIndex(scroll))
+                    snapped = true
+                }
+            }
+            // Held, the row stays under the finger; the easing is for what a release or a click sets going.
+            const follow = dragging ? 1 : snapped && !pendingFocus ? SNAP_EASE : EASE
+            scroll += (target - scroll) * follow
+
+            const ci = centerIndex(scroll)
+            if (ci !== lastCenter) {
+                lastCenter = ci
+                options.onActiveChange(ci)
+            }
+
+            const speed = scroll - prevScroll
+            prevScroll = scroll
+            const norm = Math.min(1, Math.abs(speed) / SHRINK_MAX)
+            scrollEnergy += (norm - scrollEnergy) * (norm > scrollEnergy ? SHRINK_ATTACK : SHRINK_DECAY)
+
+            layout()
+            refreshHover()
+
+            if (pendingFocus && !focusState.active && Math.abs(target - scroll) < 0.5) {
+                const pf = pendingFocus
+                pendingFocus = null
+                if (centeredPanel && centeredPanel.srcIndex === pf.srcIndex) openFocus()
+            }
+
+            if (cursorEl && cursor.placed) {
+                cursor.x += (cursor.tx - cursor.x) * 0.14
+                cursor.y += (cursor.ty - cursor.y) * 0.14
+                cursorEl.style.transform = `translate3d(${cursor.x.toFixed(1)}px, ${cursor.y.toFixed(1)}px, 0)`
+            }
+
+            render()
+            raf = requestAnimationFrame(tick)
+        }
+
+        function startLoop() {
+            if (!running || raf) return
+            raf = requestAnimationFrame(tick)
+        }
+
+        startLoop()
+        if (entryOn) playEntry()
+
+        function onResize() {
+            const nw = Math.max(1, mount.clientWidth)
+            const nh = Math.max(1, mount.clientHeight)
+            const nd = Math.min(window.devicePixelRatio || 1, 2)
+            if (nw === W && nh === H && nd === dpr) return
+            const idx = nearestIndex(scroll)
+            W = nw
+            H = nh
+            dpr = nd
+            recomputeTotal()
+            sizeTargets()
+            scroll = target = centerForIndex(idx)
+        }
+
+        const ro = new ResizeObserver(onResize)
+        ro.observe(mount)
+        const io = new IntersectionObserver(([entry]) => {
+            const box = entry?.boundingClientRect
+            if (!box || (box.width === 0 && box.height === 0)) return
+            visible = entry.isIntersecting
+            if (visible) startLoop()
+        })
+        io.observe(mount)
+        const onVisibility = () => !document.hidden && startLoop()
+        document.addEventListener("visibilitychange", onVisibility)
+
+        function destroy() {
+            destroyed = true
+            running = false
+            cancelAnimationFrame(raf)
+            ro.disconnect()
+            io.disconnect()
+            document.removeEventListener("visibilitychange", onVisibility)
+            canvas.removeEventListener("wheel", onWheel)
+            canvas.removeEventListener("pointerdown", onPointerDown)
+            canvas.removeEventListener("pointermove", onPointerMove)
+            canvas.removeEventListener("pointerup", onPointerUp)
+            canvas.removeEventListener("pointercancel", onPointerUp)
+            canvas.removeEventListener("pointerenter", onEnter)
+            canvas.removeEventListener("pointerleave", onLeave)
+            canvas.removeEventListener("click", onClick)
+            canvas.removeEventListener("webglcontextlost", onLost)
+            timelines.clear()
+            sources.forEach((s) => {
+                if (s.img) s.img.onload = null
+                if (s.tex) gl!.deleteTexture(s.tex)
+            })
+            gl!.deleteTexture(rtTex)
+            gl!.deleteTexture(blank)
+            gl!.deleteFramebuffer(fbo)
+            gl!.deleteBuffer(quad)
+            gl!.deleteProgram(panelProg!.p)
+            gl!.deleteProgram(lensProg!.p)
+            gl!.getExtension("WEBGL_lose_context")?.loseContext()
+            canvas.remove()
+        }
+
+        return {
+            closeFocus,
+            toggleFocus: () => (focusState.active ? closeFocus() : !inputLocked() && openFocus()),
+            next: () => step(1),
+            previous: () => step(-1),
+            destroy,
+        }
+    }
+
+    /* ---------------------------------------------------------------- fallback */
+
+    /** Without WebGL: the same row and sizes as plain images, centred on the active one. */
+    function FallbackRow(props: { items: Panel[]; active: number; onPick: (i: number) => void; cardWidth: number; cardHeight: number; gap: number; radius: number }) {
+        const { items, active, onPick, gap, radius } = props
+        const n = items.length
+        const h = cardH(props.cardHeight)
+        const w = cardW(props.cardWidth)
+        return (
+            <div style={{ position: "absolute", inset: 0, overflow: "hidden" }}>
+                {items.map((item, i) => {
+                    let d = (((i - active) % n) + n) % n
+                    if (d > n / 2) d -= n
+                    return (
+                        <div
+                            key={i}
+                            onClick={() => onPick(i)}
+                            style={{
+                                position: "absolute",
+                                top: "50%",
+                                left: "50%",
+                                width: w,
+                                height: h,
+                                marginLeft: -w / 2,
+                                marginTop: -h / 2,
+                                borderRadius: radius,
+                                overflow: "hidden",
+                                background: "#dddddd",
+                                transform: `translateX(${d * (w + gap)}px)`,
+                                // Panels that wrap round the loop are off-frame; move them without sliding across.
+                                transition: Math.abs(d) >= 3 ? "none" : "transform .5s cubic-bezier(.165,.84,.44,1)",
+                                cursor: d === 0 ? "default" : "pointer",
+                            }}
+                        >
+                            {item.image && (
+                                <img
+                                    src={item.image}
+                                    alt={item.title}
+                                    draggable={false}
+                                    style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: `50% ${offsetShare(item.offsetY) * 100}%`, display: "block" }}
+                                />
+                            )}
+                        </div>
+                    )
+                })}
+            </div>
+        )
+    }
+
+    /* --------------------------------------------------------------- component */
+
+    const pad2 = (v: number) => String(v).padStart(2, "0")
+
+    function __OriginkitBase_GlassCarousel(props: GlassCarouselProps) {
+        const {
+            items,
+            cardWidth = DEFAULTS.cardWidth,
+            cardHeight = DEFAULTS.cardHeight,
+            gap = DEFAULTS.gap,
+            radius = DEFAULTS.radius,
+            lensSize = DEFAULTS.lensSize,
+            glowColor = DEFAULTS.glowColor,
+            background = DEFAULTS.background,
+            showTitle = DEFAULTS.showTitle,
+            font,
+            textColor = DEFAULTS.textColor,
+            intro = DEFAULTS.intro,
+            onActiveChange,
+            onFocusChange,
+            style,
+        } = props
+        const list = items && items.length ? items : SAMPLE
+        // Read by the engine every frame: every look/size control changes the row in place, so
+        // tweaking one never rebuilds the carousel or restarts it from the first photo.
+        const live: LiveOptions = { cardWidth, cardHeight, gap, radius, lensSize, glowColor, background, offsets: list.map((x) => x?.offsetY ?? 0) }
+        const liveRef = useRef<LiveOptions>(live)
+        liveRef.current = live
+
+        const rootRef = useRef<HTMLDivElement>(null)
+        const mountRef = useRef<HTMLDivElement>(null)
+        const engineRef = useRef<Handle | null>(null)
+        const [active, setActive] = useState(0)
+        const [focused, setFocused] = useState(false)
+        const [failed, setFailed] = useState(false)
+        const activeRef = useRef(0)
+        // The intro plays on first mount and when Intro is switched on, never on an images rebuild.
+        const introShown = useRef<boolean | null>(null)
+
+        const cb = useRef({ onActiveChange, onFocusChange })
+        cb.current = { onActiveChange, onFocusChange }
+        // Only new photos need new textures, so only image URLs rebuild the engine. Titles, Y Offset
+        // and every other control are read live.
+        const itemsKey = JSON.stringify(list.map((x) => x?.image))
+
+        useEffect(() => {
+            const mount = mountRef.current
+            if (!mount || failed) return
+            const playIntro = intro && introShown.current !== intro
+            introShown.current = intro
+            // No "View" label follows the pointer over a photo (removed on request); the grab cursor stays.
+            const engine = createEngine(mount, null, null, {
+                items: list,
+                live: () => liveRef.current,
+                startIndex: activeRef.current,
+                intro: playIntro,
+                onActiveChange: (i) => {
+                    activeRef.current = i
+                    setActive(i)
+                    cb.current.onActiveChange?.(i)
+                },
+                onFocusChange: (open) => {
+                    setFocused(open)
+                    cb.current.onFocusChange?.(open)
+                },
+                onLost: () => setFailed(true),
+            })
+            if (!engine) {
+                setFailed(true)
+                return
+            }
+            engineRef.current = engine
+            return () => {
+                engine.destroy()
+                engineRef.current = null
+            }
+            // eslint-disable-next-line react-hooks/exhaustive-deps
+        }, [itemsKey, intro, failed])
+
+        const step = (dir: 1 | -1) => {
+            if (failed) setActive((a) => (a + dir + list.length) % list.length)
+            else if (dir > 0) engineRef.current?.next()
+            else engineRef.current?.previous()
+        }
+
+        const onKeyDown = (e: React.KeyboardEvent) => {
+            if (e.key === "ArrowRight") step(1)
+            else if (e.key === "ArrowLeft") step(-1)
+            else if (e.key === "Escape") engineRef.current?.closeFocus()
+            else if (e.key === "Enter" || e.key === " ") engineRef.current?.toggleFocus()
+            else return
+            e.preventDefault()
+        }
+
+        const current = list[active] ?? list[0]
+        return (
+            <div
+                ref={rootRef}
+                tabIndex={0}
+                role="region"
+                aria-roledescription="carousel"
+                aria-label="Project carousel"
+                onKeyDown={onKeyDown}
+                style={{
+                    position: "relative",
+                    width: "100%",
+                    height: "100%",
+                    ...style,
+                    overflow: "hidden",
+                    background,
+                    outline: "none",
+                    userSelect: "none",
+                    fontFamily: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
+                }}
+            >
+                <span style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)" }} aria-live="polite">
+                    {current?.title}, {pad2(active + 1)} of {pad2(list.length)}
+                    {focused ? ", focused" : ""}
+                </span>
+
+                {failed ? (
+                    <FallbackRow items={list} active={active} onPick={setActive} cardWidth={cardWidth} cardHeight={cardHeight} gap={gap} radius={radius} />
+                ) : (
+                    <div ref={mountRef} style={{ position: "absolute", inset: 0 }} />
+                )}
+
+                {/* The opened photo's title: fades in just below the lifted card while it is selected. */}
+                {showTitle && current?.title ? (
+                    <p
+                        aria-hidden={!focused}
+                        style={{
+                            position: "absolute",
+                            // The lifted card is centred and scaled by FOCUS.centerScale; sit TITLE_GAP below it.
+                            top: `calc(50% + ${(cardH(cardHeight) * FOCUS.centerScale) / 2 + TITLE_GAP}px)`,
+                            opacity: focused ? 1 : 0,
+                            transform: `translateY(${focused ? 0 : 6}px)`,
+                            transition: focused ? "opacity .45s ease .25s, transform .45s ease .25s" : "opacity .2s ease, transform .2s ease",
+                            left: INSET,
+                            right: INSET,
+                            margin: 0,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            pointerEvents: "none",
+                            zIndex: 10,
+                            ...DEFAULT_FONT,
+                            ...font,
+                            // A sans fallback, so an unloaded face never drops to the browser's serif.
+                            fontFamily: `${font?.fontFamily || DEFAULT_FONT.fontFamily}, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif`,
+                            // The Font control carries its own alignment (left by default in Framer); the title always
+                            // centres under the card, so this wins over it.
+                            textAlign: "center",
+                            color: textColor,
+                        }}
+                    >
+                        {current.title}
+                    </p>
+                ) : null}
+            </div>
+        )
+    }
+
+    GlassCarousel.defaultProps = { items: [{"image":"https://images.unsplash.com/photo-1630952588466-0ee49cfa63be?w=600&auto=format&fit=crop&q=60&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D","title":"Project One","offsetY":-62},{"image":"https://images.unsplash.com/photo-1776990814741-9ebb0169ca59?w=600&auto=format&fit=crop&q=60&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D","title":"Project Two","offsetY":174},{"image":"https://images.unsplash.com/photo-1675621968831-10d5117f0ad3?q=80&w=687&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D","title":"Project Three","offsetY":210},{"image":"https://images.unsplash.com/photo-1663498387904-d8d7d513814c?w=600&auto=format&fit=crop&q=60&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D","title":"Project Four","offsetY":132},{"image":"https://images.unsplash.com/photo-1728949869833-e26c09b6cbf0?w=600&auto=format&fit=crop&q=60&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D","title":"Project Five","offsetY":115},{"image":"https://images.unsplash.com/photo-1678634033564-cac302dcf4bc?w=600&auto=format&fit=crop&q=60&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D","title":"Project Six","offsetY":96},{"image":"https://images.unsplash.com/photo-1734302816082-0f136040b9e6?w=600&auto=format&fit=crop&q=60&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D","title":"Project Seven","offsetY":-69},{"image":"https://images.unsplash.com/photo-1636695288760-a9a876814411?w=600&auto=format&fit=crop&q=60&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D","title":"Project Eight","offsetY":171}], ...DEFAULTS }
+
+const __originkitPresetProps = {
+  "items": [
+    {
+      "image": "https://images.unsplash.com/photo-1630952588466-0ee49cfa63be?w=600&auto=format&fit=crop&q=60&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
+      "title": "Project One",
+      "offsetY": -62
+    },
+    {
+      "image": "https://images.unsplash.com/photo-1776990814741-9ebb0169ca59?w=600&auto=format&fit=crop&q=60&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
+      "title": "Project Two",
+      "offsetY": 174
+    },
+    {
+      "image": "https://images.unsplash.com/photo-1675621968831-10d5117f0ad3?q=80&w=687&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
+      "title": "Project Three",
+      "offsetY": 210
+    },
+    {
+      "image": "https://images.unsplash.com/photo-1663498387904-d8d7d513814c?w=600&auto=format&fit=crop&q=60&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
+      "title": "Project Four",
+      "offsetY": 132
+    },
+    {
+      "image": "https://images.unsplash.com/photo-1728949869833-e26c09b6cbf0?w=600&auto=format&fit=crop&q=60&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
+      "title": "Project Five",
+      "offsetY": 115
+    },
+    {
+      "image": "https://images.unsplash.com/photo-1678634033564-cac302dcf4bc?w=600&auto=format&fit=crop&q=60&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
+      "title": "Project Six",
+      "offsetY": 96
+    },
+    {
+      "image": "https://images.unsplash.com/photo-1734302816082-0f136040b9e6?w=600&auto=format&fit=crop&q=60&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
+      "title": "Project Seven",
+      "offsetY": -69
+    },
+    {
+      "image": "https://images.unsplash.com/photo-1636695288760-a9a876814411?w=600&auto=format&fit=crop&q=60&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
+      "title": "Project Eight",
+      "offsetY": 171
+    }
+  ],
+  "cardWidth": 280,
+  "cardHeight": 250,
+  "glowColor": "#00000000",
+  "background": "#00000000"
+};
+
+export default function GlassCarousel(props: Record<string, unknown>) {
+  return <__OriginkitBase_GlassCarousel {...(__originkitPresetProps as Record<string, unknown>)} {...props} />;
+}

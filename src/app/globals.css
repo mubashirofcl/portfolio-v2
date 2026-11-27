@@ -164,3 +164,52 @@ html.lenis, html.lenis body {
 .lenis.lenis-smooth iframe {
   pointer-events: none;
 }
+
+/* AskMyCV chat message entrance */
+@keyframes askmycv-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.askmycv-fade-in {
+  animation: askmycv-fade-in 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes askmycv-slide-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+.askmycv-slide-in {
+  animation: askmycv-slide-in 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Dark, thin scrollbars for AskMyCV scroll areas */
+.askmycv-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #262626 transparent;
+}
+.askmycv-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.askmycv-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.askmycv-scroll::-webkit-scrollbar-thumb {
+  background: #262626;
+  border-radius: 9999px;
+}
+.askmycv-scroll::-webkit-scrollbar-thumb:hover {
+  background: #534fff;
+}

@@ -17,7 +17,19 @@ const securityHeaders = [
 ];
 
 /** @type {import('next').NextConfig} */
+const ASKMYCV_API_URL = (process.env.ASKMYCV_API_URL || 'http://localhost:5000').replace(/\/$/, '');
+
 const nextConfig = {
+  // Proxy AskMyCV API calls through the portfolio origin so the CSP
+  // (connect-src 'self') stays strict and no CORS setup is needed.
+  async rewrites() {
+    return [
+      {
+        source: '/api/askmycv/:path*',
+        destination: `${ASKMYCV_API_URL}/api/:path*`,
+      },
+    ];
+  },
   async headers() {
     return [
       {
