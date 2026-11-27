@@ -1,0 +1,4 @@
+# The AskMyCV backend runs on Render, not Vercel.
+askmycv-server
+render.yaml
+img.txt

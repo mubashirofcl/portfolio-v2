@@ -1,0 +1,21 @@
+# Render Blueprint for the AskMyCV RAG backend (askmycv-server/).
+# The Next.js portfolio itself deploys on Vercel; this is only the Express API.
+services:
+  - type: web
+    name: askmycv-server
+    runtime: node
+    plan: free
+    rootDir: askmycv-server
+    # Cache the embedding model at build time so requests never wait on a download.
+    buildCommand: npm ci && npm run warm-model
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Secrets: entered in the Render dashboard when the Blueprint is created.
+      - key: MONGODB_URI
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
