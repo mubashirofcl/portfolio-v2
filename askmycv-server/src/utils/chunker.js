@@ -218,15 +218,23 @@ const parseGeneric = (heading, type, rawLines) => {
 // ("what projects has he built?", "where does he work?").
 const buildOverview = (headerLines, chunks) => {
   const unique = (arr) => [...new Set(arr.filter(Boolean))];
-  const roles = unique(chunks.filter((c) => c.type === "experience").map((c) => c.project));
+  // "Title — Company | Dates" taken from each experience chunk's header lines.
+  const roles = unique(
+    chunks
+      .filter((c) => c.type === "experience")
+      .map((c) => {
+        const [, title, org] = c.content.split("\n");
+        return org && !isBullet(org) ? `${title} — ${org}` : title;
+      }),
+  );
   const projects = unique(chunks.filter((c) => c.type === "project").map((c) => c.project));
   const skillCats = unique(
     chunks.filter((c) => c.type === "skills").map((c) => c.section.split(": ")[1]),
   );
 
   const parts = ["RESUME OVERVIEW", ...headerLines.slice(0, 2)];
-  if (roles.length) parts.push(`Experience: ${roles.join("; ")}`);
-  if (projects.length) parts.push(`Projects: ${projects.join(", ")}`);
+  if (roles.length) parts.push(`Work experience (current and past roles): ${roles.join("; ")}`);
+  if (projects.length) parts.push(`Projects he has built: ${projects.join(", ")}`);
   if (skillCats.length) parts.push(`Skill areas: ${skillCats.join(", ")}`);
 
   return {

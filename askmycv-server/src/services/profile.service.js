@@ -48,7 +48,10 @@ const extractProfileFromResumeText = (resumeText) => {
   const email = emailMatch ? emailMatch[0] : "";
 
   let location = "";
-  const contactLine = lines.find((l) => l.includes("@") || l.includes("|"));
+  // Prefer the line with the email; the role line may also contain "|".
+  const contactLine =
+    lines.find((l) => l.includes("@")) ||
+    lines.slice(2).find((l) => l.includes("|"));
   if (contactLine) {
     const parts = contactLine.split("|").map((p) => p.trim());
     const locPart = parts.find(
